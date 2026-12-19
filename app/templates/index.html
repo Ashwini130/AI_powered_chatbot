@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Medical Chatbot</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <main class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-card">
+        <div class="brand-mark">MC</div>
+        <div>
+          <p class="eyebrow">RAG assistant</p>
+          <h1>Medical Chatbot</h1>
+        </div>
+      </div>
+
+      <p class="sidebar-copy">A polished evidence-grounded assistant for medical knowledge questions, backed by your indexed documents.</p>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <h2>Try asking</h2>
+        </div>
+        <div class="chip-list">
+          <button class="prompt-chip" data-prompt="What is flu?">What is flu?</button>
+          <button class="prompt-chip" data-prompt="What are common symptoms of hypertension?">Symptoms of hypertension</button>
+          <button class="prompt-chip" data-prompt="Explain the side effects of antiviral drugs.">Antiviral side effects</button>
+          <button class="prompt-chip" data-prompt="Summarize the treatment options for bronchitis.">Bronchitis treatment</button>
+        </div>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <h2>Filesystem MCP</h2>
+        </div>
+        <div class="mcp-card">
+          <label class="toggle-row">
+            <input type="checkbox" id="web-fallback-toggle" checked>
+            <span>Allow web fallback (Firecrawl) when PDF confidence is low</span>
+          </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="runtime-mcp-toggle">
+            <span>Use runtime MCP files in chat answers</span>
+          </label>
+
+          <label class="field-label" for="runtime-paths">Runtime file paths (one per line)</label>
+          <textarea id="runtime-paths" class="small-input" rows="3" placeholder="C:\data\notes\flu.txt"></textarea>
+
+          <label class="field-label" for="mcp-directory">Preview directory for ingestion</label>
+          <input id="mcp-directory" class="text-input" type="text" placeholder="C:\data\medical">
+
+          <div class="mcp-actions">
+            <label class="toggle-row">
+              <input type="checkbox" id="mcp-recursive">
+              <span>Recursive scan</span>
+            </label>
+            <button id="preview-files-btn" type="button" class="secondary-btn">Preview files</button>
+          </div>
+
+          <div id="mcp-preview-empty" class="mcp-empty">No files previewed yet.</div>
+          <div id="mcp-preview-list" class="mcp-preview-list hidden"></div>
+
+          <label class="toggle-row mcp-confirm">
+            <input type="checkbox" id="mcp-ingest-confirm">
+            <span>I confirm these files can be ingested into FAISS.</span>
+          </label>
+          <button id="ingest-files-btn" type="button" class="secondary-btn">Ingest selected files</button>
+          <p id="mcp-status" class="mcp-status"></p>
+        </div>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <h2>Safety</h2>
+        </div>
+        <div class="notice-card">
+          <span class="notice-badge">Educational use</span>
+          <p>This assistant is for medical information retrieval only, not diagnosis or emergency decision-making.</p>
+        </div>
+      </section>
+    </aside>
+
+    <section class="workspace">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Clinical knowledge chat</p>
+          <h2>Ask grounded questions against your indexed corpus</h2>
+        </div>
+        <div class="status-stack">
+          <span class="status-pill">FAISS indexed</span>
+          <span class="status-pill muted">Hugging Face local models</span>
+        </div>
+      </header>
+
+      <div class="content-grid">
+        <section class="chat-card">
+          <div id="chat-thread" class="chat-thread" aria-live="polite">
+            <div id="empty-state" class="empty-state">
+              <div class="empty-icon">+</div>
+              <h3>Start a new conversation</h3>
+              <p>Ask about symptoms, definitions, treatments, drug information, or concepts found in your indexed medical documents.</p>
+            </div>
+          </div>
+
+          <div id="activity" class="activity hidden" role="status" aria-live="polite">
+            <span class="typing-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+            <span id="activity-text">Searching documents and drafting a response...</span>
+          </div>
+
+          <form id="composer" class="composer">
+            <label class="sr-only" for="question">Ask a question</label>
+            <textarea id="question" placeholder="Ask about symptoms, drugs, reports, or medical concepts..." rows="1"></textarea>
+            <div class="composer-actions">
+              <p class="composer-hint">Press Enter to send, Shift+Enter for a new line.</p>
+              <button id="ask-btn" type="submit">Send</button>
+            </div>
+          </form>
+        </section>
+
+        <aside class="sources-card">
+          <div class="section-header">
+            <div>
+              <p class="eyebrow">Retrieved evidence</p>
+              <h3>Sources</h3>
+            </div>
+            <span id="source-count" class="source-count">0 sources</span>
+          </div>
+
+          <div id="source-empty" class="source-empty">
+            Sources will appear here with similarity scores and expandable snippets.
+          </div>
+
+          <div id="sources" class="sources-list hidden"></div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const askBtn = document.getElementById("ask-btn");
+    const composerEl = document.getElementById("composer");
+    const questionEl = document.getElementById("question");
+    const threadEl = document.getElementById("chat-thread");
+    const emptyStateEl = document.getElementById("empty-state");
+    const activityEl = document.getElementById("activity");
+    const activityTextEl = document.getElementById("activity-text");
+    const sourcesEl = document.getElementById("sources");
+    const sourceEmptyEl = document.getElementById("source-empty");
+    const sourceCountEl = document.getElementById("source-count");
+    const promptChips = document.querySelectorAll(".prompt-chip");
+
+    const runtimeMcpToggleEl = document.getElementById("runtime-mcp-toggle");
+    const webFallbackToggleEl = document.getElementById("web-fallback-toggle");
+    const runtimePathsEl = document.getElementById("runtime-paths");
+    const mcpDirectoryEl = document.getElementById("mcp-directory");
+    const mcpRecursiveEl = document.getElementById("mcp-recursive");
+    const previewFilesBtn = document.getElementById("preview-files-btn");
+    const ingestFilesBtn = document.getElementById("ingest-files-btn");
+    const mcpPreviewListEl = document.getElementById("mcp-preview-list");
+    const mcpPreviewEmptyEl = document.getElementById("mcp-preview-empty");
+    const mcpIngestConfirmEl = document.getElementById("mcp-ingest-confirm");
+    const mcpStatusEl = document.getElementById("mcp-status");
+
+    function autoResizeTextarea() {
+      questionEl.style.height = "auto";
+      questionEl.style.height = `${Math.min(questionEl.scrollHeight, 180)}px`;
+    }
+
+    function escapeHtml(value) {
+      return value
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    }
+
+    function parseMultilinePaths(text) {
+      return text
+        .split(/\r?\n/g)
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+    }
+
+    function hideEmptyState() {
+      if (emptyStateEl) {
+        emptyStateEl.classList.add("hidden");
+      }
+    }
+
+    function setMcpStatus(message, isError = false) {
+      mcpStatusEl.textContent = message || "";
+      mcpStatusEl.classList.toggle("error", Boolean(isError));
+    }
+
+    function createMessage(role, text, options = {}) {
+      const wrapper = document.createElement("article");
+      wrapper.className = `message-row ${role}`;
+
+      const avatar = document.createElement("div");
+      avatar.className = `avatar ${role}`;
+      avatar.textContent = role === "user" ? "You" : "AI";
+
+      const bubble = document.createElement("div");
+      bubble.className = `message-bubble ${options.error ? "error" : ""}`;
+
+      const label = document.createElement("div");
+      label.className = "message-label";
+      label.textContent = role === "user" ? "You" : "Medical Chatbot";
+
+      const content = document.createElement("div");
+      content.className = "message-text";
+      content.textContent = text;
+
+      bubble.append(label, content);
+
+      if (options.meta) {
+        const meta = document.createElement("div");
+        meta.className = "message-meta";
+        meta.textContent = options.meta;
+        bubble.appendChild(meta);
+      }
+
+      wrapper.append(avatar, bubble);
+      threadEl.appendChild(wrapper);
+      wrapper.scrollIntoView({ behavior: "smooth", block: "end" });
+
+      return { wrapper, content, bubble };
+    }
+
+    function renderSources(sources) {
+      const safeSources = Array.isArray(sources) ? sources : [];
+      sourceCountEl.textContent = `${safeSources.length} source${safeSources.length === 1 ? "" : "s"}`;
+      sourcesEl.innerHTML = "";
+
+      if (!safeSources.length) {
+        sourceEmptyEl.classList.remove("hidden");
+        sourcesEl.classList.add("hidden");
+        return;
+      }
+
+      sourceEmptyEl.classList.add("hidden");
+      sourcesEl.classList.remove("hidden");
+
+      safeSources.forEach((source, index) => {
+        const score = typeof source.score === "number" ? source.score.toFixed(3) : "n/a";
+        const sourceType = source.source_type || "faiss";
+        const sourcePath = source.path ? `<div class="source-path">${escapeHtml(source.path)}</div>` : "";
+        const card = document.createElement("details");
+        card.className = "source-item";
+        if (index === 0) {
+          card.open = true;
+        }
+
+        const snippet = escapeHtml(source.text || "No snippet available.");
+        card.innerHTML = `
+          <summary>
+            <div>
+              <span class="source-kicker">Match ${index + 1} • ${escapeHtml(sourceType)}</span>
+              <strong>Retrieved evidence</strong>
+              ${sourcePath}
+            </div>
+            <span class="score-pill">score ${score}</span>
+          </summary>
+          <div class="source-body">${snippet}</div>
+        `;
+        sourcesEl.appendChild(card);
+      });
+    }
+
+    function setLoading(isLoading) {
+      askBtn.disabled = isLoading;
+      questionEl.disabled = isLoading;
+      activityEl.classList.toggle("hidden", !isLoading);
+      askBtn.textContent = isLoading ? "Thinking..." : "Send";
+      activityTextEl.textContent = isLoading
+        ? "Searching documents and drafting a response..."
+        : "";
+    }
+
+    function renderMcpFilePreview(files) {
+      mcpPreviewListEl.innerHTML = "";
+      const safeFiles = Array.isArray(files) ? files : [];
+
+      if (!safeFiles.length) {
+        mcpPreviewEmptyEl.classList.remove("hidden");
+        mcpPreviewListEl.classList.add("hidden");
+        return;
+      }
+
+      mcpPreviewEmptyEl.classList.add("hidden");
+      mcpPreviewListEl.classList.remove("hidden");
+
+      safeFiles.forEach((filePath, index) => {
+        const id = `mcp-file-${index}`;
+        const row = document.createElement("label");
+        row.className = "mcp-file-row";
+        row.innerHTML = `
+          <input type="checkbox" class="mcp-file-check" id="${id}" value="${escapeHtml(filePath)}" checked>
+          <span>${escapeHtml(filePath)}</span>
+        `;
+        mcpPreviewListEl.appendChild(row);
+      });
+    }
+
+    function getSelectedPreviewPaths() {
+      return Array.from(document.querySelectorAll(".mcp-file-check:checked"))
+        .map((node) => node.value);
+    }
+
+    async function previewMcpFiles() {
+      const directory = mcpDirectoryEl.value.trim();
+      if (!directory) {
+        setMcpStatus("Provide a directory path to preview.", true);
+        return;
+      }
+      previewFilesBtn.disabled = true;
+      setMcpStatus("Loading preview...");
+      try {
+        const res = await fetch("/api/mcp/files/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            directory,
+            recursive: mcpRecursiveEl.checked
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Preview failed.");
+        }
+        renderMcpFilePreview(data.files || []);
+        setMcpStatus(`Preview ready: ${data.count} file(s). Select files and confirm before ingesting.`);
+      } catch (err) {
+        setMcpStatus(err.message || "Preview failed.", true);
+      } finally {
+        previewFilesBtn.disabled = false;
+      }
+    }
+
+    async function ingestSelectedMcpFiles() {
+      const selectedPaths = getSelectedPreviewPaths();
+      if (!selectedPaths.length) {
+        setMcpStatus("Select at least one file to ingest.", true);
+        return;
+      }
+      if (!mcpIngestConfirmEl.checked) {
+        setMcpStatus("You must explicitly confirm before ingestion.", true);
+        return;
+      }
+      ingestFilesBtn.disabled = true;
+      setMcpStatus("Ingesting files into FAISS...");
+      try {
+        const res = await fetch("/api/mcp/files/ingest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            paths: selectedPaths,
+            confirm: true
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Ingestion failed.");
+        }
+        setMcpStatus(`Ingested ${data.ingested_file_count} file(s) into ${data.chunk_count} chunk(s).`);
+      } catch (err) {
+        setMcpStatus(err.message || "Ingestion failed.", true);
+      } finally {
+        ingestFilesBtn.disabled = false;
+      }
+    }
+
+    async function submitQuestion(question) {
+      hideEmptyState();
+      createMessage("user", question);
+      const assistantMessage = createMessage("assistant", "Working on it...", { meta: "Gathering evidence" });
+
+      setLoading(true);
+      renderSources([]);
+
+      const runtimePaths = parseMultilinePaths(runtimePathsEl.value);
+      const useRuntimeMcp = runtimeMcpToggleEl.checked;
+      const useWebSearch = webFallbackToggleEl.checked;
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            question,
+            use_runtime_mcp: useRuntimeMcp,
+            runtime_paths: runtimePaths,
+            use_web_search: useWebSearch
+          })
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Request failed");
+        }
+
+        assistantMessage.content.textContent = data.answer || "No answer returned.";
+        const metaEl = assistantMessage.bubble.querySelector(".message-meta");
+        if (metaEl) {
+          const runtimeSuffix = data.runtime_mcp_used ? " • runtime MCP enabled" : "";
+          const webSuffix = data.web_search_used ? " • web fallback used" : "";
+          metaEl.textContent = `${(data.sources || []).length} source${(data.sources || []).length === 1 ? "" : "s"} attached${runtimeSuffix}${webSuffix}`;
+        }
+        renderSources(data.sources || []);
+      } catch (err) {
+        assistantMessage.content.textContent = err.message || "Something went wrong.";
+        assistantMessage.bubble.classList.add("error");
+        const metaEl = assistantMessage.bubble.querySelector(".message-meta");
+        if (metaEl) {
+          metaEl.textContent = "Request failed";
+        }
+      } finally {
+        setLoading(false);
+        questionEl.focus();
+      }
+    }
+
+    composerEl.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const question = questionEl.value.trim();
+      if (!question || askBtn.disabled) {
+        return;
+      }
+
+      questionEl.value = "";
+      autoResizeTextarea();
+      await submitQuestion(question);
+    });
+
+    questionEl.addEventListener("input", autoResizeTextarea);
+    questionEl.addEventListener("keydown", async (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        composerEl.requestSubmit();
+      }
+    });
+
+    promptChips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        questionEl.value = chip.dataset.prompt || "";
+        autoResizeTextarea();
+        questionEl.focus();
+      });
+    });
+
+    previewFilesBtn.addEventListener("click", previewMcpFiles);
+    ingestFilesBtn.addEventListener("click", ingestSelectedMcpFiles);
+
+    autoResizeTextarea();
+  </script>
+</body>
+</html>

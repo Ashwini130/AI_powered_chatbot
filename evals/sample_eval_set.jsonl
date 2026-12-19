@@ -1,0 +1,2 @@
+{"id":"htn-symptoms","question":"What are common symptoms of hypertension?","ground_truth":"Common symptoms of hypertension include headache, dizziness, and blurred vision.","must_include":["headache","dizziness","blurred vision"],"use_web_search":false}
+{"id":"diabetes-overview","question":"What is diabetes mellitus associated with?","ground_truth":"Diabetes mellitus is associated with elevated blood glucose levels.","must_include":["blood glucose"],"use_web_search":false}
